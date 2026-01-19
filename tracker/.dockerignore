@@ -1,0 +1,14 @@
+# Ignore database data
+db-data/
+
+# Ignore node_modules (rebuilt in container)
+node_modules/
+
+# Ignore Next.js build output
+.next/
+
+# Ignore git
+.git/
+
+# Ignore local env files
+.env.local

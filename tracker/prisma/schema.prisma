@@ -1,0 +1,107 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// NextAuth.js Models
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String?   @unique
+  emailVerified DateTime?
+  image         String?
+  role          Role      @default(MEMBER)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  accounts      Account[]
+  sessions      Session[]
+  violations    Violation[] @relation("ReportedViolations") // Created by this user
+}
+
+model Account {
+  id                 String  @id @default(cuid())
+  userId             String
+  type               String
+  provider           String
+  providerAccountId  String
+  refresh_token      String?  @db.Text
+  access_token       String?  @db.Text
+  expires_at         Int?
+  token_type         String?
+  scope              String?
+  id_token           String?  @db.Text
+  session_state      String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// Application Models
+
+enum Role {
+  ADMIN
+  MEMBER
+}
+
+enum PlayerStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum ViolationSource {
+  MANUAL
+  DISCORD_BOT
+}
+
+model Player {
+  id             String       @id @default(cuid())
+  displayName    String
+  riotId         String?
+  riotTag        String?
+  puuid          String?      @unique
+  discordUserId  String?      @unique // Optional mapping to a Discord User
+  notes          String?
+  status         PlayerStatus @default(ACTIVE)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  violations     Violation[]
+}
+
+model Violation {
+  id               String          @id @default(cuid())
+  playerId         String
+  occurredAt       DateTime        @default(now())
+  reportedByUserId String?         // Optional, if manually reported by a user
+  reporterName     String?         // Fallback/cached name of the reporter (manual usually) or bot info
+  source           ViolationSource @default(MANUAL)
+  notes            String?         // Match info, etc.
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  player       Player @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  reportedBy   User?  @relation("ReportedViolations", fields: [reportedByUserId], references: [id])
+}
