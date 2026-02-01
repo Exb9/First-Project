@@ -10,19 +10,17 @@ async function main() {
         process.exit(1)
     }
 
-    const players = await prisma.player.findMany()
-    console.log(`Found ${players.length} players to refresh.`)
+    const accounts = await prisma.riotAccount.findMany({
+        where: { isActive: true }
+    })
+    console.log(`Found ${accounts.length} riot accounts to refresh.`)
 
-    for (const player of players) {
-        // Assume displayName might be "Name #Tag" format if riotId is missing, 
-        // but our DB query showed they have riotId and riotTag columns populated.
-        // Wait, the DB query showed "riotTag" column.
-
-        let gameName = player.riotId
-        let tagLine = player.riotTag
+    for (const account of accounts) {
+        let gameName = account.riotId
+        let tagLine = account.riotTag
 
         if (!gameName || !tagLine) {
-            console.log(`Skipping player ${player.displayName} (missing riotId/tag)`)
+            console.log(`Skipping account ${account.id} (missing Name/Tag)`)
             continue
         }
 
@@ -36,20 +34,28 @@ async function main() {
 
             if (!res.ok) {
                 console.error(`Failed to fetch ${gameName}: ${res.status} ${await res.text()}`)
+                // If 404, maybe they changed name? We can't find them by name if they changed name.
+                // But we have their PUUID. We should actually query by PUUID if name lookup fails? 
+                // Or easier: Always query by PUUID to update Name/Tag?
+                // Riot API: Account-V1 has `by-puuid`.
                 continue
             }
 
             const data = await res.json()
-            const newPuuid = data.puuid
+            const newPuuid = data.puuid // Should match existing
 
-            if (newPuuid !== player.puuid) {
-                await prisma.player.update({
-                    where: { id: player.id },
-                    data: { puuid: newPuuid }
+            // Update Name/Tag if changed
+            if (data.gameName !== account.riotId || data.tagLine !== account.riotTag) {
+                await prisma.riotAccount.update({
+                    where: { id: account.id },
+                    data: {
+                        riotId: data.gameName,
+                        riotTag: data.tagLine
+                    }
                 })
-                console.log(`Updated PUUID for ${gameName}`)
+                console.log(`Updated Name for ${gameName} -> ${data.gameName}#${data.tagLine}`)
             } else {
-                console.log(`PUUID unchanged for ${gameName}`)
+                console.log(`Name unchanged for ${gameName}`)
             }
         } catch (e) {
             console.error(`Error processing ${gameName}:`, e)

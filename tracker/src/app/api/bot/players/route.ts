@@ -18,7 +18,10 @@ function isAuthorized(req: NextRequest) {
 }
 
 export async function GET(req: NextRequest) {
+    console.log(`[API] GET /bot/players called from ${req.ip} with headers:`, Object.fromEntries(req.headers));
+
     if (!isAuthorized(req)) {
+        console.log("[API] Unauthorized request");
         return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
     }
 
@@ -26,18 +29,28 @@ export async function GET(req: NextRequest) {
         const players = await prisma.player.findMany({
             where: { status: "ACTIVE" },
             select: {
-                riotId: true,
-                riotTag: true,
                 discordUserId: true,
+                riotAccounts: {
+                    where: { isActive: true },
+                    select: {
+                        riotId: true,
+                        riotTag: true,
+                    }
+                }
             }
         })
 
-        // Map to response format
-        const response = players.map(p => ({
-            riotId: p.riotId || "",
-            tagLine: p.riotTag || "",
-            discordId: p.discordUserId || ""
-        }))
+        // Map to response format (Flattened list of all accounts to track)
+        const response: any[] = []
+        for (const p of players) {
+            for (const acc of p.riotAccounts) {
+                response.push({
+                    riotId: acc.riotId,
+                    tagLine: acc.riotTag,
+                    discordId: p.discordUserId || ""
+                })
+            }
+        }
 
         return NextResponse.json(response)
     } catch (error) {
@@ -64,47 +77,77 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: "Riot Account not found" }, { status: 404 })
         }
 
-        // 2. Check if player exists (by PUUID or Discord ID)
-        // We prioritize PUUID (if they renamed) or Discord ID (if they switched account)
-        const existing = await prisma.player.findFirst({
-            where: {
-                OR: [
-                    { puuid: riotAccount.puuid },
-                    { discordUserId: data.discordId }
-                ]
-            }
+        // 2. Logic:
+        //    - Find Player by Discord ID (The Identity)
+        //    - Find RiotAccount by PUUID (The Game Account)
+
+        const existingPlayer = await prisma.player.findUnique({
+            where: { discordUserId: data.discordId }
         })
 
-        if (existing) {
-            // Update existing
-            console.log(`[API] Updating player ${existing.id} (${existing.displayName})`)
-            const updated = await prisma.player.update({
-                where: { id: existing.id },
+        const existingRiotAccount = await prisma.riotAccount.findUnique({
+            where: { puuid: riotAccount.puuid },
+            include: { player: true }
+        })
+
+        // Scenario A: Riot Account is already registered
+        if (existingRiotAccount) {
+            // Check ownership
+            if (existingPlayer && existingRiotAccount.playerId !== existingPlayer.id) {
+                return NextResponse.json({ error: "Riot Account already linked to another player" }, { status: 409 })
+            }
+
+            // Update the Riot Account (name/tag might have changed)
+            console.log(`[API] Updating Riot Account ${existingRiotAccount.id}`)
+            const updated = await prisma.riotAccount.update({
+                where: { id: existingRiotAccount.id },
                 data: {
                     riotId: riotAccount.gameName,
                     riotTag: riotAccount.tagLine,
-                    displayName: `${riotAccount.gameName}#${riotAccount.tagLine}`,
-                    puuid: riotAccount.puuid,
-                    discordUserId: data.discordId,
-                    status: "ACTIVE" // Reactivate if it was inactive
+                    isActive: true
                 }
             })
-            return NextResponse.json({ success: true, action: "updated", player: updated })
-        } else {
-            // Create new
-            console.log(`[API] Creating new player`)
-            const created = await prisma.player.create({
-                data: {
-                    riotId: riotAccount.gameName,
-                    riotTag: riotAccount.tagLine,
-                    displayName: `${riotAccount.gameName}#${riotAccount.tagLine}`,
-                    puuid: riotAccount.puuid,
-                    discordUserId: data.discordId,
-                    status: "ACTIVE"
-                }
-            })
-            return NextResponse.json({ success: true, action: "created", player: created })
+
+            // Also ensure Player is ACTIVE if it was found
+            if (existingPlayer && existingPlayer.status !== "ACTIVE") {
+                await prisma.player.update({ where: { id: existingPlayer.id }, data: { status: "ACTIVE" } })
+            }
+
+            return NextResponse.json({ success: true, action: "updated", player: existingPlayer || "unknown" })
         }
+
+        // Scenario B: Riot Account is NEW
+        if (existingPlayer) {
+            // Add new account to existing player
+            console.log(`[API] Adding new Riot Account to ${existingPlayer.displayName}`)
+            await prisma.riotAccount.create({
+                data: {
+                    playerId: existingPlayer.id,
+                    riotId: riotAccount.gameName,
+                    riotTag: riotAccount.tagLine,
+                    puuid: riotAccount.puuid,
+                }
+            })
+            return NextResponse.json({ success: true, action: "account_added", player: existingPlayer })
+        }
+
+        // Scenario C: Totally New Player AND New Account
+        console.log(`[API] Creating new player logic`)
+        const created = await prisma.player.create({
+            data: {
+                displayName: `${riotAccount.gameName}#${riotAccount.tagLine}`, // Default name
+                discordUserId: data.discordId,
+                status: "ACTIVE",
+                riotAccounts: {
+                    create: {
+                        riotId: riotAccount.gameName,
+                        riotTag: riotAccount.tagLine,
+                        puuid: riotAccount.puuid
+                    }
+                }
+            }
+        })
+        return NextResponse.json({ success: true, action: "created", player: created })
 
     } catch (error) {
         console.error("[API] POST /bot/players error:", error)

@@ -50,10 +50,7 @@ export async function createPlayer(data: z.infer<typeof playerSchema>) {
 
     const { displayName, discordUserId, notes } = playerSchema.parse(data)
 
-    let riotId = null;
-    let riotTag = null;
-    let puuid = null;
-    let finalDisplayName = displayName;
+    let riotData = null;
 
     // Check for Duplicate Discord ID
     if (discordUserId) {
@@ -71,44 +68,152 @@ export async function createPlayer(data: z.infer<typeof playerSchema>) {
         try {
             const account = await getAccountByRiotId(gameName, tagLine);
             if (account) {
-                riotId = account.gameName;
-                riotTag = account.tagLine;
-                puuid = account.puuid;
-
-                // Check if PUUID already exists
-                const existingPuuid = await prisma.player.findUnique({
+                // Check if PUUID already exists in ANY account
+                const existingAccount = await prisma.riotAccount.findUnique({
                     where: { puuid: account.puuid }
                 });
-                if (existingPuuid) {
-                    throw new Error(`Player with Riot ID ${account.gameName}#${account.tagLine} already exists.`);
+
+                if (existingAccount) {
+                    // Get the player to show name
+                    const p = await prisma.player.findUnique({ where: { id: existingAccount.playerId } })
+                    throw new Error(`Riot ID ${account.gameName}#${account.tagLine} is already linked to player ${p?.displayName || 'Unknown'}.`);
                 }
 
-                // Store standardized Riot Name#Tag as display name, or keep original?
-                // Let's use the official Riot one
-                finalDisplayName = `${account.gameName}#${account.tagLine}`;
+                riotData = {
+                    riotId: account.gameName,
+                    riotTag: account.tagLine,
+                    puuid: account.puuid
+                };
             }
         } catch (e: any) {
             console.error("Failed to fetch Riot Account:", e);
-            if (e.message && e.message.includes("already exists")) {
-                throw e; // Re-throw duplicate error
+            if (e.message && e.message.includes("already linked")) {
+                throw e;
             }
-            // Optionally throw error or continue without Riot data
         }
     }
 
     await prisma.player.create({
         data: {
-            displayName: finalDisplayName,
-            riotId,
-            riotTag,
-            puuid,
+            displayName: displayName, // User provided or standardized? Keeping as provided for now as Player Name (Identity)
             discordUserId: discordUserId || null,
-            notes
+            notes,
+            riotAccounts: riotData ? {
+                create: {
+                    riotId: riotData.riotId,
+                    riotTag: riotData.riotTag,
+                    puuid: riotData.puuid
+                }
+            } : undefined
         }
     })
 
     revalidatePath('/players')
     revalidatePath('/admin/players')
+}
+
+const updatePlayerSchema = z.object({
+    playerId: z.string(),
+    displayName: z.string().min(1),
+    discordUserId: z.string().optional().or(z.literal('')),
+    notes: z.string().optional(),
+})
+
+export async function updatePlayer(data: z.infer<typeof updatePlayerSchema>) {
+    const session = await auth()
+    if (session?.user?.role !== "ADMIN") {
+        throw new Error("Unauthorized")
+    }
+
+    const { playerId, displayName, discordUserId, notes } = updatePlayerSchema.parse(data)
+
+    // Check for duplicate Discord ID (excluding self)
+    if (discordUserId) {
+        const existing = await prisma.player.findFirst({
+            where: {
+                discordUserId,
+                id: { not: playerId }
+            }
+        });
+        if (existing) {
+            throw new Error(`Player with Discord ID ${discordUserId} already exists (Name: ${existing.displayName})`);
+        }
+    }
+
+    await prisma.player.update({
+        where: { id: playerId },
+        data: {
+            displayName,
+            discordUserId: discordUserId || null,
+            notes
+        }
+    })
+
+    revalidatePath(`/players/${playerId}`)
+    revalidatePath(`/players`)
+}
+
+
+const addRiotAccountSchema = z.object({
+    playerId: z.string(),
+    riotNameAndTag: z.string(), // "Name#Tag"
+})
+
+export async function addRiotAccountToPlayer(data: z.infer<typeof addRiotAccountSchema>) {
+    const session = await auth()
+    if (session?.user?.role !== "ADMIN") {
+        throw new Error("Unauthorized")
+    }
+
+    const { playerId, riotNameAndTag } = addRiotAccountSchema.parse(data)
+
+    if (!riotNameAndTag.includes('#')) {
+        throw new Error("Format must be Name#Tag")
+    }
+
+    const [gameName, tagLine] = riotNameAndTag.split('#')
+
+    const account = await getAccountByRiotId(gameName, tagLine)
+    if (!account) {
+        throw new Error(`Riot Account ${riotNameAndTag} not found via API.`)
+    }
+
+    // Check if linked
+    const existing = await prisma.riotAccount.findUnique({
+        where: { puuid: account.puuid }
+    })
+
+    if (existing) {
+        const p = await prisma.player.findUnique({ where: { id: existing.playerId } })
+        throw new Error(`Account ${riotNameAndTag} is already linked to ${p?.displayName}`)
+    }
+
+    await prisma.riotAccount.create({
+        data: {
+            playerId,
+            riotId: account.gameName,
+            riotTag: account.tagLine,
+            puuid: account.puuid
+        }
+    })
+
+    revalidatePath(`/players/${playerId}`)
+}
+
+export async function removeRiotAccount(accountId: string) {
+    const session = await auth()
+    if (session?.user?.role !== "ADMIN") {
+        throw new Error("Unauthorized")
+    }
+
+    const account = await prisma.riotAccount.findUnique({ where: { id: accountId } })
+    if (!account) return;
+
+    await prisma.riotAccount.delete({
+        where: { id: accountId }
+    })
+
+    revalidatePath(`/players/${account.playerId}`)
 }
 
 const roleSchema = z.object({

@@ -79,16 +79,29 @@ enum ViolationSource {
 model Player {
   id             String       @id @default(cuid())
   displayName    String
-  riotId         String?
-  riotTag        String?
-  puuid          String?      @unique
   discordUserId  String?      @unique // Optional mapping to a Discord User
   notes          String?
   status         PlayerStatus @default(ACTIVE)
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
 
+  riotAccounts   RiotAccount[]
   violations     Violation[]
+}
+
+model RiotAccount {
+  id          String   @id @default(cuid())
+  playerId    String
+  riotId      String   // Game Name
+  riotTag     String   // Tag Line
+  puuid       String   @unique
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  player      Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@unique([riotId, riotTag])
 }
 
 model Violation {

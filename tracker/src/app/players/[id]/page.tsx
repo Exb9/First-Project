@@ -10,6 +10,8 @@ import { getMatchHistory } from "@/lib/riot"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ScrollArea } from "@/components/ui/scroll-area"
 
+import { EditPlayerDialog } from "@/components/edit-player-dialog"
+
 export default async function PlayerDetailPage(props: { params: Promise<{ id: string }> }) {
     const params = await props.params;
     const session = await auth()
@@ -19,7 +21,8 @@ export default async function PlayerDetailPage(props: { params: Promise<{ id: st
             violations: {
                 orderBy: { occurredAt: 'desc' },
                 include: { reportedBy: true }
-            }
+            },
+            riotAccounts: true
         }
     })
 
@@ -27,23 +30,31 @@ export default async function PlayerDetailPage(props: { params: Promise<{ id: st
         notFound()
     }
 
+    // Fetch matches for all accounts safely
+    const matchPromises = player.riotAccounts.map(async account => {
+        try {
+            const matches = await getMatchHistory(account.puuid, 5);
+            return matches.map(m => ({ ...m, accountName: `${account.riotId}#${account.riotTag}` }));
+        } catch (error) {
+            console.error(`Failed to fetch matches for ${account.riotId}:`, error);
+            return [];
+        }
+    });
 
-    const matches = player.puuid ? await getMatchHistory(player.puuid, 5) : [];
+    const results = await Promise.all(matchPromises);
+    const allMatches = results.flat().sort((a, b) => b.info.gameCreation - a.info.gameCreation);
 
     return (
         <div className="space-y-6">
             <div className="flex items-center justify-between">
                 <div>
                     <h1 className="text-3xl font-bold tracking-tight mb-2">{player.displayName}</h1>
-                    <div className="flex gap-2">
-                        <Badge variant={player.status === 'ACTIVE' ? 'default' : 'secondary'}>
-                            {player.status}
-                        </Badge>
-                        {player.discordUserId && <Badge variant="outline" className="border-indigo-500 text-indigo-500">Discord Connected</Badge>}
-                        {player.riotId && <Badge variant="outline" className="border-blue-500 text-blue-500">Riot Linked</Badge>}
+                    <div className="flex flex-wrap gap-2">
+                        {/* ... badges ... */}
                     </div>
                 </div>
-                <div>
+                <div className="flex gap-2">
+                    {session?.user && <EditPlayerDialog player={player} />}
                     {session?.user && <AddViolationDialog playerId={player.id} />}
                 </div>
             </div>
@@ -51,7 +62,7 @@ export default async function PlayerDetailPage(props: { params: Promise<{ id: st
             <Tabs defaultValue="violations" className="w-full">
                 <TabsList>
                     <TabsTrigger value="violations">Violations ({player.violations.length})</TabsTrigger>
-                    <TabsTrigger value="matches" disabled={!player.puuid}>Match History</TabsTrigger>
+                    <TabsTrigger value="matches" disabled={player.riotAccounts.length === 0}>Match History</TabsTrigger>
                 </TabsList>
 
                 <TabsContent value="violations">
@@ -98,13 +109,14 @@ export default async function PlayerDetailPage(props: { params: Promise<{ id: st
                 <TabsContent value="matches">
                     <Card>
                         <CardHeader>
-                            <CardTitle>Last 5 Matches</CardTitle>
+                            <CardTitle>Match History (All Accounts)</CardTitle>
                         </CardHeader>
                         <CardContent>
                             <ScrollArea className="h-[400px]">
                                 <Table>
                                     <TableHeader>
                                         <TableRow>
+                                            <TableHead>Account</TableHead>
                                             <TableHead>Result</TableHead>
                                             <TableHead>Champion</TableHead>
                                             <TableHead>K/D/A</TableHead>
@@ -113,11 +125,22 @@ export default async function PlayerDetailPage(props: { params: Promise<{ id: st
                                         </TableRow>
                                     </TableHeader>
                                     <TableBody>
-                                        {matches.map((match) => {
-                                            const participant = match.info.participants.find(p => p.puuid === player.puuid);
+                                        {allMatches.map((match) => {
+                                            // Find the participant for THIS match based on the account that fetched it
+                                            // However, match.info.participants contains ALL players. We need to find the one matching our account's PUUID.
+                                            // The `match` object here has `accountName` added, but `info` doesn't know about it.
+                                            // We need to find which participant matches ANY of our accounts. 
+                                            // Or better, we know which account fetched it, so we can use that PUUID.
+
+                                            // Reverse finding the PUUID from the displayed account name? 
+                                            // Or easier: Just find the participant that matches ANY of the player's PUUIDs.
+                                            const myPuuids = player.riotAccounts.map(a => a.puuid);
+                                            const participant = match.info.participants.find(p => myPuuids.includes(p.puuid));
+
                                             if (!participant) return null;
                                             return (
-                                                <TableRow key={match.metadata.matchId}>
+                                                <TableRow key={match.metadata.matchId + participant.puuid}>
+                                                    <TableCell><Badge variant="outline">{match.accountName}</Badge></TableCell>
                                                     <TableCell>
                                                         <Badge variant={participant.win ? "default" : "destructive"}>
                                                             {participant.win ? "Victory" : "Defeat"}
@@ -130,9 +153,9 @@ export default async function PlayerDetailPage(props: { params: Promise<{ id: st
                                                 </TableRow>
                                             )
                                         })}
-                                        {matches.length === 0 && (
+                                        {allMatches.length === 0 && (
                                             <TableRow>
-                                                <TableCell colSpan={5} className="text-center">No matches found or API error.</TableCell>
+                                                <TableCell colSpan={6} className="text-center">No matches found.</TableCell>
                                             </TableRow>
                                         )}
                                     </TableBody>

@@ -34,11 +34,12 @@ ssh ${PI_USER}@${PI_IP} "cd $REMOTE_PATH && tar -xzf tracker_sync.tar.gz && rm t
 Write-Host "Restarting Docker containers on Pi..."
 ssh ${PI_USER}@${PI_IP} "cd $REMOTE_PATH && docker compose -f docker-compose.pi.yml up -d --build"
 
-Write-Host "Running database migrations..."
+Write-Host "Running database migrations and data restoration..."
 # Construct connection string from env vars for the migration container
 $DB_URL = "postgresql://${env:POSTGRES_USER}:${env:POSTGRES_PASSWORD}@discord_tracker_db_pi:5432/${env:POSTGRES_DB}?schema=public"
 
-ssh ${PI_USER}@${PI_IP} "docker run --rm --network=tracker_default -e DATABASE_URL='${DB_URL}' -v ${REMOTE_PATH}/prisma:/app/prisma -w /app node:20-alpine sh -c 'apk add --no-cache openssl && npm install prisma@5.22.0 && npx prisma db push --accept-data-loss'"
+# Mount the whole remote path to /app so we can access scripts/restore-data.js
+ssh ${PI_USER}@${PI_IP} "docker run --rm --network=tracker_default -e DATABASE_URL='${DB_URL}' -v ${REMOTE_PATH}:/app -w /app node:20-alpine sh -c 'apk add --no-cache openssl && npm install prisma@5.22.0 @prisma/client@5.22.0 && npx prisma generate && npx prisma db push --accept-data-loss && node scripts/restore-data.js'"
 
 Remove-Item tracker_sync.tar.gz -ErrorAction SilentlyContinue
 # Prune old images to save space
